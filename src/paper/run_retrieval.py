@@ -173,6 +173,7 @@ def main():
     def as_queries(ids):
         q = questions.loc[list(ids)].copy()
         q["lang"] = labels.loc[q.index, "lang"] if set(q.index) <= set(labels.index) else q["lang"]
+        q["problem_type"] = labels.loc[q.index, "problem_type"]
         q["body"] = q["question"]
         return q
 
