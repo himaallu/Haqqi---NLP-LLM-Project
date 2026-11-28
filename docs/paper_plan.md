@@ -1,0 +1,100 @@
+# Research paper: implementation plan
+
+## The claim
+
+> Lawyers' answers to similar questions bridge the gap between how workers describe
+> their problems and how the law is written, in Arabic and English.
+
+Working title: *Bridging the Vocabulary Gap: Finding the Law for Workers' Questions
+Through Lawyer-Answered Q&A in Arabic and English*.
+
+Method name: **Q&A-bridged retrieval** (two hops: worker question → similar
+lawyer-answered questions → law articles).
+
+## Research questions
+
+| RQ | Question | Evidence |
+|---|---|---|
+| RQ1 | Does the bridge find the right articles more often than searching the law directly? | Two-hop vs BM25, dense, hybrid, keyword one-hop (now); HyDE, LLM-picks, reranker (GPU) |
+| RQ2 | Which part of the bridge makes it work? | Ablations (below) |
+| RQ3 | Does it work in both languages, and can one language help the other? | Results per language; same- vs other-language neighbours |
+| RQ4 | Do better articles give workers better answers? | Lawyer rating of blinded LLM answers |
+
+## Who does what
+
+| Track | Owner |
+|---|---|
+| Gold labels: correct articles per question | Himasri (+ a UAE lawyer or law graduate) |
+| Code, experiments, tables, figures | Claude, in `src/paper/` |
+| Paper writing, related work, framing | Himasri, with Claude reviewing |
+
+## Phases
+
+### Phase 1: baselines and ablations on current data (CPU) — done
+
+`python src/paper/run_retrieval.py` → `results/paper/`
+
+- Baselines: keyword one-hop, BM25 over article text, dense (BGE-M3) over articles,
+  hybrid BM25 + dense (reciprocal rank fusion).
+- Main method: two-hop (keyword table), and two-hop with BM25 in hop 2 (no keyword table).
+- Ablations: questions without answers; k = 1, 3, 5, 10, 20; no type filter; true type;
+  same- / other-language neighbours; no IDF; no Arabic normalisation; no de-duplication;
+  pool size 25–100% (5 seeds); expanded pool (all ~900 answered training questions).
+- Metrics: hit@1/3/5, recall@3/10, MRR, nDCG@10; 95% bootstrap CIs; paired permutation
+  tests and McNemar against two-hop, Holm-corrected.
+- Two evaluation sets: `test` (91 blind-labelled, hop-1 pool = training only) and `loo`
+  (451 labelled, leave-one-out, silver types: bigger but noisier).
+
+Gold for now = the type-to-article map. Every number is re-computed automatically once
+`data/gold/gold_articles.csv` exists.
+
+### Phase 2: gold labels per question (Himasri, in parallel)
+
+1. `python src/paper/gold_sheet.py export` → `data/gold/gold_to_label.xlsx`
+   (91 test questions; suggestions pooled from 4 sources, unattributed, in article order).
+2. Label every question: which articles apply, or `none`. Note confidence.
+3. A UAE lawyer / law graduate labels the same first 30–50 questions independently
+   (`--annotator lawyer`), so agreement (Cohen's kappa / Krippendorff's alpha) can be reported.
+4. Disagreements: the lawyer decides; record the final set.
+5. `python src/paper/gold_sheet.py import` → `data/gold/gold_articles.csv`, then re-run Phase 1.
+
+Target for the paper: ~300 test questions (≈150 Arabic, 150 English), all under the
+current law. Phase 2b extends the sheet beyond the current 91 (new split; see Phase 5).
+
+### Phase 3: LLM baselines and answers (GPU, Colab)
+
+- HyDE: LLM writes a hypothetical lawyer answer, which is then searched (closest rival idea).
+- LLM picks: the LLM sees the question and the 74 article titles and chooses.
+- Reranker: bge-reranker-v2-m3 over the top 20 of the best retrievers.
+- Answers (RQ4): Qwen3 + a 70B-class open model + one commercial model; conditions =
+  question only / + Q&As / + articles from each retriever.
+
+### Phase 4: human evaluation of answers (RQ4)
+
+A lawyer rates ~100 answers per language, blinded to condition: legal correctness,
+citation faithfulness, helpfulness, potential harm (1–5). Agreement on a shared subset.
+
+### Phase 5: data release and robustness
+
+- Re-split for the paper: balanced test set, current-law questions only, near-duplicate
+  check across splits.
+- Dataset card; check Legal Advice Middle East's terms (if text cannot be shared, release
+  IDs, URLs, labels and scripts).
+- Optional: CAMeL Tools morphology vs light normalisation; dialect identification.
+
+### Phase 6: writing
+
+ACL format, 8 pages + limitations + ethics. Target: NLLP workshop or ArabicNLP;
+ACL/EMNLP Findings if Phases 2–4 are complete. Check current deadlines.
+
+## Folder layout
+
+```
+src/paper/data.py           loading: questions, articles, vectors, labels, gold
+src/paper/retrieval.py      BM25, dense, hybrid, keyword table, Q&A-bridged retriever
+src/paper/metrics.py        metrics, bootstrap CIs, permutation / McNemar tests, Holm
+src/paper/run_retrieval.py  Phase 1 experiments -> results/paper/
+src/paper/gold_sheet.py     gold-label sheet export / import
+data/gold/                  gold labels (per question)
+results/paper/              tables, significance, rankings for error analysis
+```
