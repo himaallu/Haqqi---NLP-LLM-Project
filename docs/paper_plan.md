@@ -30,7 +30,7 @@ lawyer-answered questions → law articles).
 
 ## Phases
 
-### Phase 1: baselines and ablations on current data (CPU) — done
+### Phase 1: baselines and ablations on current data (CPU) — done (re-run with gold)
 
 `python src/paper/run_retrieval.py` → `results/paper/`
 
@@ -63,7 +63,21 @@ Gold for now = the type-to-article map. Every number is re-computed automaticall
   normalisation and de-duplication change nothing; other-language neighbours hurt
   (0.786); the expanded pool (907 Q&As with predicted types) did not help (0.905).
 
-### Phase 2: gold labels per question (Himasri, in parallel)
+**Phase 1 re-run with the author's per-question gold (75 scored test questions):**
+
+- Two-hop hit@3 0.813 (0.72–0.89) vs hybrid 0.627, BM25 0.587, dense 0.547, keyword
+  one-hop 0.533, type-only 0.493. Significant after Holm vs BM25, dense, keyword one-hop,
+  type-only and two-hop-BM25; vs hybrid p = 0.12 after Holm (McNemar uncorrected p = 0.009).
+- The circularity is gone: type-only drops from 0.881 to 0.493, so the two-hop gain is
+  not just the type filter (true type 0.787, no type filter 0.773: the filter matters little).
+- Both languages: Arabic 0.821, English 0.806 (baselines 0.44–0.72).
+- Mixing languages in hop 1 helps: any-language 0.813 vs same-language 0.693
+  (McNemar p = 0.004) vs other-language only 0.667.
+- Removing the lawyer answers costs 0.05 (0.760, not significant): similar questions
+  carry much of the bridge; a larger test set is needed to separate the two.
+- Next: lawyer agreement on 30–50 questions; grow the test set (Phase 5) for power.
+
+### Phase 2: gold labels per question — author labels done (91); lawyer agreement pending
 
 1. `python src/paper/gold_sheet.py export` → `data/gold/gold_to_label.xlsx`
    (91 test questions; suggestions pooled from 4 sources, unattributed, in article order).
