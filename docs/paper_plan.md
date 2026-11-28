@@ -90,7 +90,18 @@ Gold for now = the type-to-article map. Every number is re-computed automaticall
 Target for the paper: ~300 test questions (≈150 Arabic, 150 English), all under the
 current law. Phase 2b extends the sheet beyond the current 91 (new split; see Phase 5).
 
-### Phase 3: LLM baselines and answers (GPU, Colab)
+### Phase 3: LLM baselines and answers — in progress
+
+How to run:
+1. Reranker (CPU, here): `python src/paper/rerank.py` → `results/paper/rerank_scores.csv`.
+2. LLM baselines (GPU, Colab): open `notebooks/paper_phase3_llm.ipynb` (self-contained,
+   rebuilt by `python src/paper/make_phase3_notebook.py`), Run all on an A100, download
+   `qwen3-8b.jsonl` → `results/paper/llm/qwen3-8b.jsonl`.
+3. `python src/paper/run_retrieval.py` adds: llm_picks, hyde_bm25, hyde_dense,
+   hyde_keywords (generated answer instead of real lawyer answers: the key comparison),
+   two_hop_plus_hyde, rerank_hybrid, rerank_two_hop, rerank_pooled.
+
+Original scope:
 
 - HyDE: LLM writes a hypothetical lawyer answer, which is then searched (closest rival idea).
 - LLM picks: the LLM sees the question and the 74 article titles and chooses.

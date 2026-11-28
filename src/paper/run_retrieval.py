@@ -13,6 +13,12 @@ Two evaluation sets:
 Gold articles: per-question labels if data/gold/gold_articles.csv exists, else the
 type-to-article map (questions of type "other" are then not scored).
 
+Phase 3 inputs, used automatically when present:
+  results/paper/llm/qwen3-8b.jsonl  LLM outputs from notebooks/paper_phase3_llm.ipynb (Colab):
+                                    hyde_* (search with an LLM-written lawyer answer) and llm_picks
+  results/paper/rerank_scores.csv   cross-encoder scores from src/paper/rerank.py (test set):
+                                    rerank_hybrid, rerank_two_hop, rerank_pooled
+
 Outputs in results/paper/:
   retrieval_main.csv       every method: mean and 95% CI of each metric, per language
   significance.csv         each method against the main two-hop method (paired tests)
@@ -20,7 +26,9 @@ Outputs in results/paper/:
   rankings_<set>.csv       top-10 articles and hop-1 neighbours per question (error analysis)
   summary.md               the main tables in readable form
 """
+import json
 import os
+import re
 import sys
 import time
 
@@ -35,6 +43,9 @@ from src.paper.metrics import bootstrap_ci, holm, mcnemar, paired_permutation, p
 from src.paper.retrieval import BM25, Bridge, Dense, TwoHop, rrf  # noqa: E402
 
 OUT = "results/paper"
+LLM_FILE = "results/paper/llm/qwen3-8b.jsonl"
+RERANK_FILE = "results/paper/rerank_scores.csv"
+HYDE_VECS = "data/embeddings/hyde_qwen3-8b_bge_m3.npz"
 ARTICLE_VECS = "data/embeddings/articles_bge_m3.npz"
 MAIN = "two_hop"                                       # the method every comparison is against
 REPORT = ["hit@1", "hit@3", "hit@5", "recall@3", "recall@10", "mrr", "ndcg@10"]
@@ -122,7 +133,84 @@ def significance(per_q: pd.DataFrame, setname: str) -> pd.DataFrame:
     return sig
 
 
-def run_set(setname, queries, gold, bridge, ptype, true_type, bm25, dense, vecs, rankings, type_map):
+def load_llm() -> dict:
+    """HyDE answers and parsed article picks per question, if the Colab output is present."""
+    out = {"hyde": {}, "picks": {}}
+    if not os.path.exists(LLM_FILE):
+        return out
+    for line in open(LLM_FILE, encoding="utf-8"):
+        r = json.loads(line)
+        if r["task"] == "hyde":
+            out["hyde"][r["question_id"]] = r["output"]
+        elif r["task"] == "picks":
+            nums = []
+            for n in re.findall(r"\d+", r["output"]):
+                if 1 <= int(n) <= 74 and int(n) not in nums:
+                    nums.append(int(n))
+            out["picks"][r["question_id"]] = nums[:5]
+    return out
+
+
+def hyde_vectors(hyde: dict) -> dict:
+    """BGE-M3 vectors of the HyDE answers (computed on CPU once, then cached)."""
+    ids = sorted(hyde)
+    if os.path.exists(HYDE_VECS):
+        z = np.load(HYDE_VECS, allow_pickle=True)
+        if set(z["ids"]) >= set(ids):
+            return dict(zip(z["ids"], z["vecs"]))
+    from sentence_transformers import SentenceTransformer
+    model = SentenceTransformer("BAAI/bge-m3", device="cpu")
+    model.max_seq_length = 512
+    v = model.encode([hyde[q] for q in ids], batch_size=8, normalize_embeddings=True, show_progress_bar=True)
+    np.savez(HYDE_VECS, ids=np.array(ids), vecs=v)
+    return dict(zip(ids, v))
+
+
+def load_rerank() -> dict:
+    """question_id -> {article: cross-encoder score}, if rerank.py has run."""
+    if not os.path.exists(RERANK_FILE):
+        return {}
+    r = pd.read_csv(RERANK_FILE, dtype={"question_id": str})
+    return {q: dict(zip(g["article"].astype(int), g["score"])) for q, g in r.groupby("question_id")}
+
+
+def phase3_methods(bridge, bm25, dense, vecs, ptype, llm, hyde_vecs, rerank) -> dict:
+    """LLM and reranker baselines; each appears only when its inputs exist."""
+    kw, idf = bridge.kw[True], bridge.idfs[(True, "qa_text")]
+    lang_of = lambda q: q.lang if q.lang in ("ar", "en") else "en"  # noqa: E731
+    hyde, picks, m = llm["hyde"], llm["picks"], {}
+
+    def two_hop_rank(q):
+        return bridge.rank(q.question_id, q.text, q.body, q.lang, vecs[q.question_id], ptype[q.question_id], TwoHop())
+
+    if picks:
+        m["llm_picks"] = lambda q: ([(a, 1.0 / i) for i, a in enumerate(picks.get(q.question_id, []), 1)], [])
+    if hyde:
+        h = lambda q: hyde.get(q.question_id, "")  # noqa: E731
+        m["hyde_bm25"] = lambda q: (bm25[lang_of(q)].rank(q.text + " " + h(q)), [])
+        m["hyde_keywords"] = lambda q: (kw.rank([kw.match(q.text), kw.match(h(q))], idf), [])
+        def hyde_dense(q):
+            v = vecs[q.question_id] + hyde_vecs.get(q.question_id, 0)
+            return dense.rank(v / np.linalg.norm(v), lang_of(q)), []
+        m["hyde_dense"] = hyde_dense
+        def plus_hyde(q):
+            rows = bridge.neighbours(q.question_id, vecs[q.question_id], q.body, q.lang, ptype[q.question_id], TwoHop())
+            docs = [kw.match(q.text), kw.match(h(q))] + [bridge.matches[(True, "qa_text")][r] for r in rows]
+            return kw.rank(docs, idf), [bridge.pool["question_id"].iat[r] for r in rows]
+        m["two_hop_plus_hyde"] = plus_hyde
+    if rerank:
+        def by_reranker(q, ranking):
+            s = rerank.get(q.question_id, {})
+            top = [a for a, _ in ranking[:10]]
+            return sorted(((a, s.get(a, -1e9)) for a in top), key=lambda x: -x[1])
+        m["rerank_hybrid"] = lambda q: (by_reranker(q, rrf(bm25[lang_of(q)].rank(q.text),
+                                                           dense.rank(vecs[q.question_id], lang_of(q)))), [])
+        m["rerank_two_hop"] = lambda q: (by_reranker(q, two_hop_rank(q)[0]), [])
+        m["rerank_pooled"] = lambda q: (sorted(rerank.get(q.question_id, {}).items(), key=lambda x: -x[1]), [])
+    return m
+
+
+def run_set(setname, queries, gold, bridge, ptype, true_type, bm25, dense, vecs, rankings, type_map, extra=None):
     """All baselines and ablations on one evaluation set."""
     def two_hop(s):
         return lambda q: bridge.rank(q.question_id, q.text, q.body, q.lang, vecs[q.question_id],
@@ -137,6 +225,7 @@ def run_set(setname, queries, gold, bridge, ptype, true_type, bm25, dense, vecs,
         "dense": lambda q: (dense.rank(vecs[q.question_id], lang_of(q)), []),
         "hybrid_bm25_dense": lambda q: (rrf(bm25[lang_of(q)].rank(q.text), dense.rank(vecs[q.question_id], lang_of(q))), []),
         **{name: two_hop(s) for name, s in ABLATIONS.items()},
+        **(extra or {}),
     }
     per_q = []
     for name, fn in methods.items():
@@ -172,6 +261,11 @@ def main():
     labels = labels[labels.index.isin(questions.index)]
     bm25 = {lang: BM25(articles, lang) for lang in ("ar", "en")}
     dense = Dense(article_vectors(articles))
+    llm = load_llm()
+    hyde_vecs = hyde_vectors(llm["hyde"]) if llm["hyde"] else {}
+    rerank = load_rerank()
+    print(f"phase 3: {len(llm['hyde'])} HyDE answers, {len(llm['picks'])} LLM picks, "
+          f"{len(rerank)} reranked questions")
 
     def as_queries(ids):
         q = questions.loc[list(ids)].copy()
@@ -195,7 +289,8 @@ def main():
     print(f"gold: {source}; {len(gold_test)} scored test questions")
     rankings = []
     per_q = [run_set("test", test_q, gold_test, bridge, ptype_test, labels["problem_type"].to_dict(),
-                     bm25, dense, vecs, rankings, type_map)]
+                     bm25, dense, vecs, rankings, type_map,
+                     phase3_methods(bridge, bm25, dense, vecs, ptype_test, llm, hyde_vecs, rerank))]
     pools = [pool_size(test_q, gold_test, bridge, ptype_test, vecs, "test")]
 
     # expanded pool: every answered question outside the test set (types: silver, else predicted)
@@ -225,7 +320,8 @@ def main():
     print(f"loo: {len(loo_q)} questions, {len(gold_loo)} scored (silver types, type-map gold)")
     loo_rankings = []
     loo_all = run_set("loo", loo_q, gold_loo, loo_bridge, loo_type, labels["problem_type"].to_dict(),
-                      bm25, dense, vecs, loo_rankings, type_map)
+                      bm25, dense, vecs, loo_rankings, type_map,
+                      phase3_methods(loo_bridge, bm25, dense, vecs, loo_type, llm, hyde_vecs, {}))
     pd.DataFrame(loo_rankings).to_csv(f"{OUT}/rankings_loo.csv", index=False, encoding="utf-8-sig")
     pools.append(pool_size(loo_q, gold_loo, loo_bridge, loo_type, vecs, "loo"))
 
@@ -241,7 +337,8 @@ def main():
 
 
 def write_summary(main_tab, sig, pools, source):
-    order = ["type_map_predicted", "keywords_one_hop", "bm25", "dense", "hybrid_bm25_dense", "two_hop", "two_hop_bm25",
+    order = ["type_map_predicted", "keywords_one_hop", "bm25", "llm_picks", "hyde_bm25", "hyde_dense",
+             "hyde_keywords", "rerank_hybrid", "rerank_pooled", "dense", "hybrid_bm25_dense", "two_hop", "two_hop_plus_hyde", "rerank_two_hop", "two_hop_bm25",
              "two_hop_expanded_pool"]
     lines = ["# Statute retrieval: baselines and ablations", "",
              f"Gold articles: {source}.", "",
