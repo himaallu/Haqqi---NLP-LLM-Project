@@ -122,7 +122,7 @@ def significance(per_q: pd.DataFrame, setname: str) -> pd.DataFrame:
     return sig
 
 
-def run_set(setname, queries, gold, bridge, ptype, true_type, bm25, dense, vecs, rankings):
+def run_set(setname, queries, gold, bridge, ptype, true_type, bm25, dense, vecs, rankings, type_map):
     """All baselines and ablations on one evaluation set."""
     def two_hop(s):
         return lambda q: bridge.rank(q.question_id, q.text, q.body, q.lang, vecs[q.question_id],
@@ -130,6 +130,9 @@ def run_set(setname, queries, gold, bridge, ptype, true_type, bm25, dense, vecs,
     lang_of = lambda q: q.lang if q.lang in ("ar", "en") else "en"  # noqa: E731
     methods = {
         "keywords_one_hop": two_hop(TwoHop(k=0)),
+        # no search at all: the classifier's type -> that type's mapped articles. With type-map
+        # gold this shows how much of any score comes from predicting the type alone.
+        "type_map_predicted": lambda q: ([(a, 1.0) for a in sorted(type_map.get(ptype[q.question_id], []))], []),
         "bm25": lambda q: (bm25[lang_of(q)].rank(q.text), []),
         "dense": lambda q: (dense.rank(vecs[q.question_id], lang_of(q)), []),
         "hybrid_bm25_dense": lambda q: (rrf(bm25[lang_of(q)].rank(q.text), dense.rank(vecs[q.question_id], lang_of(q))), []),
@@ -192,7 +195,7 @@ def main():
     print(f"gold: {source}; {len(gold_test)} scored test questions")
     rankings = []
     per_q = [run_set("test", test_q, gold_test, bridge, ptype_test, labels["problem_type"].to_dict(),
-                     bm25, dense, vecs, rankings)]
+                     bm25, dense, vecs, rankings, type_map)]
     pools = [pool_size(test_q, gold_test, bridge, ptype_test, vecs, "test")]
 
     # expanded pool: every answered question outside the test set (types: silver, else predicted)
@@ -222,7 +225,7 @@ def main():
     print(f"loo: {len(loo_q)} questions, {len(gold_loo)} scored (silver types, type-map gold)")
     loo_rankings = []
     loo_all = run_set("loo", loo_q, gold_loo, loo_bridge, loo_type, labels["problem_type"].to_dict(),
-                      bm25, dense, vecs, loo_rankings)
+                      bm25, dense, vecs, loo_rankings, type_map)
     pd.DataFrame(loo_rankings).to_csv(f"{OUT}/rankings_loo.csv", index=False, encoding="utf-8-sig")
     pools.append(pool_size(loo_q, gold_loo, loo_bridge, loo_type, vecs, "loo"))
 
@@ -238,7 +241,7 @@ def main():
 
 
 def write_summary(main_tab, sig, pools, source):
-    order = ["keywords_one_hop", "bm25", "dense", "hybrid_bm25_dense", "two_hop", "two_hop_bm25",
+    order = ["type_map_predicted", "keywords_one_hop", "bm25", "dense", "hybrid_bm25_dense", "two_hop", "two_hop_bm25",
              "two_hop_expanded_pool"]
     lines = ["# Statute retrieval: baselines and ablations", "",
              f"Gold articles: {source}.", "",

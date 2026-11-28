@@ -63,6 +63,9 @@ def export():
     questions, articles = data.load_questions(), data.load_articles()
     labels, test_ids = data.load_labels()
     titles = articles[articles["lang"] == "en"].set_index("article")["title"].to_dict()
+    # articles the law leaves untitled get the descriptive title from the keyword table
+    kw_titles = data.read(data.KEYWORDS).set_index("article")["title_en"].to_dict()
+    titles = {a: t or kw_titles.get(str(a), "") for a, t in titles.items()}
     titles_ar = articles[articles["lang"] == "ar"].set_index("article")["title"].to_dict()
     ranks = pd.read_csv(RANKINGS, dtype=str, keep_default_na=False) if os.path.exists(RANKINGS) else pd.DataFrame()
 

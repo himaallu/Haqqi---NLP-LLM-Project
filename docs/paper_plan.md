@@ -48,6 +48,21 @@ lawyer-answered questions → law articles).
 Gold for now = the type-to-article map. Every number is re-computed automatically once
 `data/gold/gold_articles.csv` exists.
 
+**Phase 1 findings (type-map gold, `results/paper/summary.md`):**
+
+- Two-hop beats every direct-search baseline: hit@3 0.976 vs BM25 0.643, hybrid 0.619,
+  dense 0.429, keyword one-hop 0.405 (test, n = 42; all Holm p < 0.05). Same ranking on
+  the larger leave-one-out set (0.855 vs 0.579–0.593, n = 221).
+- **Caution, circularity:** with type-map gold, predicting the type and returning its
+  mapped articles, with no search at all, already gets hit@3 0.881 (test) / 0.783 (loo),
+  and the true-type ablation is perfect. Much of the two-hop score therefore comes from
+  the type filter, not necessarily the lawyers' words. Per-question gold (Phase 2) is
+  required before the main claim can be made.
+- Ablations: k matters (k = 1 → 0.762, k = 10 → 0.976); removing the lawyer answers costs
+  0.07 hit@3 (test) / 0.04 (loo); the keyword table matters (BM25 in hop 2: 0.738);
+  normalisation and de-duplication change nothing; other-language neighbours hurt
+  (0.786); the expanded pool (907 Q&As with predicted types) did not help (0.905).
+
 ### Phase 2: gold labels per question (Himasri, in parallel)
 
 1. `python src/paper/gold_sheet.py export` → `data/gold/gold_to_label.xlsx`
