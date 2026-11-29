@@ -109,6 +109,17 @@ Reranker results (test, per-question gold, n = 75):
   in Arabic (0.821 → 0.641; English 0.806 unchanged). The lawyer-answer evidence ranks
   articles better than a general cross-encoder reading the article text.
 
+LLM baselines (Qwen3-8B, 4-bit on a T4; test n = 75 per-question gold / loo n = 221):
+- **Key comparison:** hyde_keywords (same hop 2, ONE LLM-written answer instead of ten
+  real lawyer answers) 0.613 vs two-hop 0.813 hit@3; Holm p = 0.031 (test), 0.0023 (loo).
+  Real lawyer answers beat generated ones: direct support for the main claim.
+- Other HyDE variants: hyde_bm25 0.693, hyde_dense 0.627 (test); 0.620 / 0.597 (loo).
+- llm_picks (LLM chooses from the 74 titles): 0.653 test, 0.774 loo, the strongest
+  baseline on loo, but low hit@1 (0.320 test) and below two-hop on MRR (Holm p ≤ 0.008).
+- two_hop_plus_hyde: 0.827 test / 0.864 loo, a small, non-significant gain over two-hop.
+- Hallucination: 54% of the article numbers cited in HyDE answers do not exist (> 74);
+  231 of 451 answers cite at least one. LLM picks from the title list: 0 invented.
+
 Original scope:
 
 - HyDE: LLM writes a hypothetical lawyer answer, which is then searched (closest rival idea).
