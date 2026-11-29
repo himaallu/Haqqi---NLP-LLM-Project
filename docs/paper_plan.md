@@ -101,6 +101,14 @@ How to run:
    hyde_keywords (generated answer instead of real lawyer answers: the key comparison),
    two_hop_plus_hyde, rerank_hybrid, rerank_two_hop, rerank_pooled.
 
+Reranker results (test, per-question gold, n = 75):
+- rerank_hybrid 0.653 hit@3 (hybrid 0.627): a cross-encoder helps the strongest
+  direct baseline only slightly; still below two-hop 0.813.
+- rerank_pooled (reranker alone over all pooled candidates) 0.627.
+- rerank_two_hop 0.720: re-ordering two-hop's articles with the reranker HURTS, mostly
+  in Arabic (0.821 → 0.641; English 0.806 unchanged). The lawyer-answer evidence ranks
+  articles better than a general cross-encoder reading the article text.
+
 Original scope:
 
 - HyDE: LLM writes a hypothetical lawyer answer, which is then searched (closest rival idea).
