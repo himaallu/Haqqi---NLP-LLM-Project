@@ -47,9 +47,11 @@ def main():
            "later exactly like the real lawyers' answers in two-hop retrieval.\n"
            "* **LLM picks**: the LLM sees the question and the 74 article titles and chooses up to 5.\n\n"
            "**How to run:** Runtime → Change runtime type → **A100** (or L4) → Runtime → **Run all**. "
+           "On a smaller GPU (T4) it falls back to 4-bit automatically, which is slower and slightly less "
+           "faithful to the full model; A100 is recommended. "
            "About 20–30 minutes on an A100. Results are saved to Google Drive as they are made, so after a "
            "disconnect just Run all again. At the end, download `qwen3-8b.jsonl` and send it back."),
-        code('!pip -q install -U "transformers>=4.57" accelerate'),
+        code('!pip -q install -U "transformers>=4.57" accelerate bitsandbytes'),
         code('from google.colab import drive\n'
              'drive.mount("/content/drive")\n'
              'import os, json, re\n'
@@ -67,10 +69,18 @@ def main():
              'print(len(QUESTIONS), "questions,", len(TITLES), "articles")'),
         md("## Model"),
         code('import torch\n'
-             'from transformers import AutoModelForCausalLM, AutoTokenizer\n'
+             'from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig\n'
              'NAME = "Qwen/Qwen3-8B"\n'
+             'gpu_gb = torch.cuda.get_device_properties(0).total_memory / 1e9\n'
+             'BIG_GPU = gpu_gb >= 20          # A100 / L4: full bfloat16; smaller (T4): 4-bit\n'
+             'print(torch.cuda.get_device_name(0), f"{gpu_gb:.0f} GB ->", "bfloat16" if BIG_GPU else "4-bit (slower; A100 recommended)")\n'
              'tok = AutoTokenizer.from_pretrained(NAME, padding_side="left")\n'
-             'model = AutoModelForCausalLM.from_pretrained(NAME, dtype=torch.bfloat16, device_map="auto").eval()\n'
+             'if BIG_GPU:\n'
+             '    model = AutoModelForCausalLM.from_pretrained(NAME, dtype=torch.bfloat16, device_map="auto").eval()\n'
+             'else:\n'
+             '    q4 = BitsAndBytesConfig(load_in_4bit=True, bnb_4bit_quant_type="nf4", bnb_4bit_compute_dtype=torch.float16)\n'
+             '    model = AutoModelForCausalLM.from_pretrained(NAME, quantization_config=q4, device_map="auto").eval()\n'
+             'BATCH = 16 if BIG_GPU else 4\n'
              '\n'
              'def generate(prompts, max_new_tokens):\n'
              '    """Greedy, thinking off, a batch at a time."""\n'
@@ -82,7 +92,8 @@ def main():
              '                             pad_token_id=tok.pad_token_id or tok.eos_token_id)\n'
              '    return [tok.decode(o[enc["input_ids"].shape[1]:], skip_special_tokens=True).strip() for o in out]\n'
              '\n'
-             'def run(task, make_prompt, max_new_tokens, batch=16):\n'
+             'def run(task, make_prompt, max_new_tokens, batch=None):\n'
+             '    batch = batch or BATCH\n'
              '    todo = [q for q in QUESTIONS if (task, q["question_id"]) not in done]\n'
              '    print(task, len(todo), "to do")\n'
              '    for i in range(0, len(todo), batch):\n'
@@ -90,7 +101,8 @@ def main():
              '        outs = generate([make_prompt(q) for q in chunk], max_new_tokens)\n'
              '        with open(OUT, "a", encoding="utf-8") as f:\n'
              '            for q, o in zip(chunk, outs):\n'
-             '                f.write(json.dumps({"task": task, "question_id": q["question_id"], "output": o},\n'
+             '                f.write(json.dumps({"task": task, "question_id": q["question_id"], "output": o,\n'
+             '                                    "precision": "bf16" if BIG_GPU else "4bit"},\n'
              '                                   ensure_ascii=False) + "\\n")\n'
              '                done.add((task, q["question_id"]))\n'
              '        print(f"  {min(i + batch, len(todo))}/{len(todo)}")'),
